@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DNA to Protein: Type It</title>
+<style>
+  html,body{margin:0;height:100%;background:#050a18;overflow:hidden;font-family:Courier New,Courier,monospace}
+  body{display:flex;align-items:center;justify-content:center}
+  canvas{display:block;touch-action:manipulation}
+  #pad{display:none;position:fixed;left:0;right:0;bottom:6px;justify-content:center;gap:10px;z-index:5}
+  #pad button{width:56px;height:56px;border-radius:50%;border:0;font:800 26px Courier New,Courier,monospace;color:#10131c}
+  @media (pointer:coarse){ #pad{display:flex} }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="pad"></div>
+<script>
+'use strict';
+const W = 1280, H = 720, TAU = Math.PI * 2;
+const BG = '#0d1733', BAR = '#0a1128';
+const BASECOL = { A: '#ff6b6b', T: '#ffd43b', U: '#ffa94d', G: '#51cf66', C: '#4dabf7' };
+const AACOL = ['#69db7c', '#ffa94d', '#4dabf7', '#ff6b6b', '#da77f2', '#38d9a9', '#ffe066', '#ff8cc6'];
+
+/* ---------- settings you may want to change ---------- */
+const NCODONS = 7;          // 7 codons = 21 letters per stage
+const N = NCODONS * 3;
+const MAXSTRIKES = 3;       // wrong letters allowed per stage before the strand breaks
+
+/* ---------- genetic code ---------- */
+const B4 = 'TCAG';
+const AAS = 'FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG';
+const THREE = { F:'Phe', L:'Leu', S:'Ser', Y:'Tyr', C:'Cys', W:'Trp', P:'Pro', H:'His', Q:'Gln', R:'Arg', I:'Ile', M:'Met', T:'Thr', N:'Asn', K:'Lys', V:'Val', A:'Ala', D:'Asp', E:'Glu', G:'Gly' };
+const CODON = {}; const SENSE = [];
+{ let n = 0; for (const a of B4) for (const b of B4) for (const c of B4) { const k = a + b + c; CODON[k] = AAS[n++]; if (CODON[k] !== '*') SENSE.push(k); } }
+const DNA_COMP = { A:'T', T:'A', G:'C', C:'G' };
+const RNA_COMP = { A:'U', U:'A', G:'C', C:'G' };
+const T_TO_U = { A:'A', T:'U', G:'G', C:'C' };
+
+function makeGene(){
+  const codons = ['ATG'];
+  while (codons.length < NCODONS) codons.push(SENSE[Math.floor(Math.random() * SENSE.length)]);
+  const coding = codons.join('').split('');
+  const template = coding.map(c => DNA_COMP[c]);
+  const mrna = coding.map(c => T_TO_U[c]);
+  const anti = mrna.map(c => RNA_COMP[c]);
+  const aa = codons.map(c => THREE[CODON[c]]);
+  const mcodons = codons.map(c => c.replace(/T/g, 'U'));
+  return { coding, template, mrna, anti, aa, mcodons };
+}
+
+const STAGES = [
+  { title: 'Create the template', step: 'Step 1 of 3',
+    info: ['A DNA letter is given.', 'Type the letter that pairs with it to build the template strand.'],
+    givenLab: 'Coding strand', ansLab: 'Template strand', noun: 'DNA',
+    given: g => g.coding, ans: g => g.template, hint: [['A','T'],['T','A'],['G','C'],['C','G']] },
+  { title: 'Transcribe to mRNA', step: 'Step 2 of 3',
+    info: ['A template letter is given.', 'Type the letter that pairs with it to build the mRNA.'],
+    givenLab: 'Template strand', ansLab: 'mRNA', noun: 'mRNA',
+    given: g => g.template, ans: g => g.mrna, hint: [['A','U'],['T','A'],['G','C'],['C','G']] },
+  { title: 'Translate with tRNA', step: 'Step 3 of 3',
+    info: ['An mRNA letter is given. Type the tRNA anticodon letter that pairs with it.', 'Every three letters make a codon, and each codon brings one amino acid.'],
+    givenLab: 'mRNA codons', ansLab: 'tRNA anticodons', noun: 'protein chain',
+    given: g => g.mrna, ans: g => g.anti, hint: [['A','U'],['U','A'],['G','C'],['C','G']] }
+];
+
+/* ---------- state ---------- */
+let gene = makeGene();
+let stage = 0, phase = 'card';       // card | play | finishing | broken | done
+let cols = [], cur = 0, strikes = 0, totalWrong = 0, fin = 0, brokeT = 0, hint = false;
+let aaPop = [];
+let clock = 0;
+const CX = 700, SP = 76, GAP = 28, GY = 300, AY = 420;
+const coarse = matchMedia('(pointer:coarse)').matches;
+
+function posOf(i){ return i * SP + (stage === 2 ? Math.floor(i / 3) * GAP : 0); }
+function targetX(i){ return CX + posOf(i) - posOf(cur); }
+
+function startStage(){
+  const S = STAGES[stage];
+  const gv = S.given(gene), an = S.ans(gene);
+  cols = gv.map((g, i) => ({ i, g, ans: an[i], x: W + 100, shown: false, typed: null, wrong: 0, wrongCh: '', pop: 0, f: null }));
+  cur = 0; strikes = 0; fin = 0; aaPop = new Array(NCODONS).fill(0);
+  cols[0].shown = true;
+  phase = 'play';
+}
+function newGame(){ gene = makeGene(); stage = 0; totalWrong = 0; phase = 'card'; cols = []; }
+
+function press(k){
+  if (phase !== 'play') return;
+  const c = cols[cur]; if (!c) return;
+  if (k === c.ans){
+    c.typed = k; c.pop = 1; c.wrong = 0;
+    if (stage === 2 && c.i % 3 === 2) aaPop[(c.i - 2) / 3] = 1;
+    cur++;
+    if (cur < N){ cols[cur].shown = true; cols[cur].x = W + 90; }
+    else { phase = 'finishing'; fin = 0; }
+  } else {
+    c.wrong = 1; c.wrongCh = k; strikes++; totalWrong++;
+    if (strikes >= MAXSTRIKES) breakIt();
+  }
+}
+function breakIt(){
+  phase = 'broken'; brokeT = 0;
+  for (const c of cols){
+    if (!c.shown) continue;
+    c.f = [0, 1].map(() => ({ dx: 0, dy: 0, vx: (Math.random() - .5) * 220, vy: -80 - Math.random() * 260, r: 0, vr: (Math.random() - .5) * 7 }));
+  }
+}
+
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key.length === 1 ? e.key.toUpperCase() : e.key;
+  if (k === ' ' || k === 'Enter'){ e.preventDefault(); advance(); return; }
+  if (k === 'R'){ newGame(); return; }
+  if (k === 'H'){ hint = !hint; return; }
+  if ('ATGCU'.includes(k) && k.length === 1){
+    if (phase === 'broken') { advance(); return; }
+    press(k);
+  } else if (phase === 'broken') advance();
+});
+function advance(){
+  if (phase === 'card') startStage();
+  else if (phase === 'broken' && brokeT > .7) startStage();
+  else if (phase === 'done') newGame();
+}
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+cv.addEventListener('pointerdown', advance);
+{ const pad = document.getElementById('pad');
+  for (const k of 'ATGCU'){ const b = document.createElement('button'); b.textContent = k; b.style.background = BASECOL[k];
+    b.addEventListener('pointerdown', e => { e.preventDefault(); if (phase === 'broken') advance(); else press(k); }); pad.appendChild(b); } }
+
+function fit(){
+  const s = Math.min(innerWidth / W, innerHeight / H), d = devicePixelRatio || 1;
+  cv.style.width = W * s + 'px'; cv.style.height = H * s + 'px';
+  cv.width = Math.round(W * s * d); cv.height = Math.round(H * s * d);
+  ctx.setTransform(cv.width / W, 0, 0, cv.height / H, 0, 0);
+}
+addEventListener('resize', fit); fit();
+
+/* ---------- helpers ---------- */
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+function txt(s, x, y, font, col, align = 'center', a = 1){
+  ctx.save(); ctx.globalAlpha = a; ctx.font = font; ctx.fillStyle = col; ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.fillText(/^[AUGCT]{3}$/.test(s) ? s : String(s).toLowerCase(), x, y); ctx.restore();
+}
+function chip(x, y, ch, a = 1, rot = 0, sc = 1, bad = false){
+  ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y); ctx.rotate(rot); ctx.scale(sc, sc);
+  ctx.fillStyle = bad ? '#ff2d55' : BASECOL[ch]; ctx.font = 'bold 54px Courier New,Courier,monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(ch, 0, 3);
+  ctx.restore();
+}
+function rrect(x, y, w, h, r){
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.arcTo(x + w, y, x + w, y + r, r);
+  ctx.lineTo(x + w, y + h - r); ctx.arcTo(x + w, y + h, x + w - r, y + h, r); ctx.lineTo(x + r, y + h); ctx.arcTo(x, y + h, x, y + h - r, r);
+  ctx.lineTo(x, y + r); ctx.arcTo(x, y, x + r, y, r); ctx.closePath();
+}
+function aaColor(name){ let s = 0; for (const c of name) s += c.charCodeAt(0); return AACOL[s % AACOL.length]; }
+
+/* ---------- update ---------- */
+let last = performance.now();
+function update(dt){
+  clock += dt;
+  for (const c of cols){
+    if (!c.shown) continue;
+    const tx = targetX(c.i);
+    c.x += (tx - c.x) * (1 - Math.exp(-dt * 9));
+    c.wrong = Math.max(0, c.wrong - dt * 2.2);
+    c.pop = Math.max(0, c.pop - dt * 3.5);
+    if (c.f) for (const f of c.f){ f.dx += f.vx * dt; f.dy += f.vy * dt; f.vy += 1500 * dt; f.r += f.vr * dt; }
+  }
+  for (let k = 0; k < aaPop.length; k++) aaPop[k] = Math.max(0, aaPop[k] - dt * 3);
+  if (phase === 'broken') brokeT += dt;
+  if (phase === 'finishing'){
+    fin += dt;
+    if (fin > 1.3){ if (stage < 2){ stage++; phase = 'card'; } else { phase = 'done'; } }
+  }
+}
+
+/* ---------- draw ---------- */
+function ticker(){
+  const s = gene.coding.join('');
+  for (let i = 0; i < 40; i++){
+    const x = ((i * 64 - clock * 24) % (40 * 64) + 40 * 64) % (40 * 64) - 100;
+    txt(s[i % s.length], x, 640, '800 44px Courier New,Courier,monospace', BASECOL[s[i % s.length]], 'center', .16);
+  }
+}
+function drawCard(){
+  const S = STAGES[stage];
+  txt(S.title, W / 2, 340, 'bold 72px Courier New,Courier,monospace', '#ffd43b');
+  txt('SPACE', W / 2, 450, 'bold 22px Courier New,Courier,monospace', '#ffd43b', 'center', .5 + .5 * Math.sin(clock * 4));
+}
+function drawDone(){
+  txt('Protein built', W / 2, 130, '800 66px Courier New,Courier,monospace', '#ffd43b');
+  const n = gene.aa.length, step = 128, x0 = W / 2 - (n - 1) * step / 2, y = 340;
+  gene.aa.forEach((a, i) => {
+    const x = x0 + i * step, p = clamp(clock * 1.5 - i * .15 + .8, 0, 1);
+    txt(a, x, y, 'bold ' + Math.round(40 * (.6 + .4 * p)) + 'px Courier New,Courier,monospace', aaColor(a), 'center', p);
+    txt(gene.mcodons[i], x, y + 50, '600 18px Courier New,Courier,monospace', '#adb5bd');
+  });
+  txt(totalWrong + (totalWrong === 1 ? ' mistake' : ' mistakes'), W / 2, 470, '22px Courier New,Courier,monospace', '#e9ecef', 'center', .7);
+  txt('SPACE', W / 2, 540, '600 22px Courier New,Courier,monospace', '#ffd43b', 'center', .5 + .5 * Math.sin(clock * 4));
+}
+function drawPlay(){
+  const S = STAGES[stage];
+  txt(S.title, W / 2, 84, '800 52px Courier New,Courier,monospace', '#ffd43b');
+  // counter + strikes
+  const done = Math.min(cur, N);
+  txt(done + ' / ' + N, W - 50, 54, '700 26px Courier New,Courier,monospace', '#e9ecef', 'right');
+  txt('X '.repeat(strikes).trim(), W - 50, 96, 'bold 26px Courier New,Courier,monospace', '#ff2d55', 'right');
+  // row labels
+  txt(S.givenLab, 40, GY, 'bold 18px Courier New,Courier,monospace', '#adb5bd', 'left');
+  txt(S.ansLab, 40, AY, 'bold 18px Courier New,Courier,monospace', '#adb5bd', 'left');
+  // amino acid labels (stage 3)
+  if (stage === 2 && phase !== 'broken'){
+    for (let k = 0; k < NCODONS; k++){
+      const c0 = cols[3 * k], c2 = cols[3 * k + 2];
+      if (!c0 || !c2 || !c0.shown) continue;
+      const cx = (c0.x + c2.x) / 2, a = clamp((cx - 250) / 200, 0, 1);
+      if (a <= 0) continue;
+      if (c2.typed){
+        const p = aaPop[k], sc = 1 + .25 * p, name = gene.aa[k];
+        txt(name, cx, GY - 92, 'bold ' + Math.round(30 * sc) + 'px Courier New,Courier,monospace', aaColor(name), 'center', a);
+      }
+    }
+  }
+  // columns
+  for (const c of cols){
+    if (!c.shown) continue;
+    const a = clamp((c.x - 250) / 200, 0, 1);
+    if (a <= 0) continue;
+    const isCur = phase === 'play' && c.i === cur;
+    // given
+    const f0 = c.f && c.f[0], f1 = c.f && c.f[1];
+    chip(c.x + (f0 ? f0.dx : 0), GY + (f0 ? f0.dy : 0), c.g, a, f0 ? f0.r : 0);
+    // answer
+    if (c.typed){
+      const sc = 1 + .3 * c.pop;
+      chip(c.x + (f1 ? f1.dx : 0), AY + (f1 ? f1.dy : 0), c.typed, a, f1 ? f1.r : 0, sc);
+    } else if (isCur){
+      ctx.save(); ctx.globalAlpha = a;
+      if (c.wrong > 0){
+        const sh = Math.sin(clock * 60) * 6 * c.wrong;
+        chip(c.x + sh, AY, c.wrongCh, a, 0, 1, true);
+      } else {
+        if (Math.floor(clock * 2) % 2 === 0){ ctx.globalAlpha = a; ctx.fillStyle = '#e9ecef'; ctx.fillRect(c.x - 12, AY + 16, 24, 4); }
+      }
+      ctx.restore();
+    }
+  }
+  // chain (stage 3)
+  if (stage === 2 && phase !== 'broken'){
+    const done = []; for (let k = 0; k < NCODONS; k++) if (cols[3 * k + 2] && cols[3 * k + 2].typed) done.push(gene.aa[k]);
+    txt(done.join(' – '), 40, 596, '800 26px Courier New,Courier,monospace', '#69db7c', 'left');
+  }
+  // hint
+  if (hint){
+    ctx.fillStyle = BAR; rrect(W / 2 - 330, 500, 660, 52, 8); ctx.fill();
+    txt(S.hint.map(p => p[0] + ' → ' + p[1]).join('     '), W / 2, 526, '600 20px Courier New,Courier,monospace', '#e9ecef');
+  }
+  // broken message
+  if (phase === 'broken'){
+    const a = clamp(brokeT * 2.5);
+    ctx.save(); ctx.globalAlpha = a * .92; ctx.fillStyle = BG; ctx.fillRect(0, 215, W, 90); ctx.restore();
+    txt('The ' + S.noun + ' is broken.', W / 2, 262, '800 54px Courier New,Courier,monospace', '#ff2d55', 'center', a);
+  }
+}
+function drawBar(){}
+function draw(){
+  ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
+  if (phase === 'card') drawCard();
+  else if (phase === 'done') drawDone();
+  else drawPlay();
+  drawBar();
+}
+function frame(t){
+  const dt = Math.min(.05, (t - last) / 1000); last = t;
+  update(dt); draw(); requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
